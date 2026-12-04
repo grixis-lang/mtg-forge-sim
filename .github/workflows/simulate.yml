@@ -400,6 +400,10 @@ jobs:
               > forge-build/forge-gui/res/ai/Brain.ai
             echo "Brain profile built (Hardest + learned scorekeeper)"
           fi
+          # NoBrain = an exact copy of Forge's Hardest profile. For A/B tests (Dec 4, 2026): run A with
+          # our_profile=NoBrain and B with our_profile=Brain, so both get their own results file (a blank
+          # profile would overwrite the deck's normal results) and differ ONLY in the learned scorekeeper.
+          cp forge-build/forge-gui/res/ai/Hardest.ai forge-build/forge-gui/res/ai/NoBrain.ai
           # Stop early if the chosen profile doesn't exist (otherwise Forge would quietly use another one)
           if [ -n "$PROFILE" ] && [ ! -f "forge-build/forge-gui/res/ai/$PROFILE.ai" ]; then
             echo "The AI profile you chose is not in the private repo's engine/ai_profiles/"; exit 1

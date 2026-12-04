@@ -80,7 +80,10 @@ V2_EXTRA = ["untapped_lands", "hand_lands", "hand_creatures", "hand_instant_spee
             "hand_counters", "hand_removal", "hand_mana_value"]
 
 # Numbers that are NOT used as inputs (see the note at the top of this file).
-NOT_INPUTS = {"library", "graveyard", "exile"}
+# "tokens" is left out too (Dec 4, 2026): tokens are already counted as creatures by their size, and
+# on its own the token count mostly told which decks lost early (sacrifice decks), giving
+# "an early 1/1 token = -2 life", which would make the AI avoid making tokens.
+NOT_INPUTS = {"library", "graveyard", "exile", "tokens"}
 
 # "Good" numbers: having more than the opponent can never lower your score.
 NEVER_NEGATIVE = {"life", "hand", "lands", "creatures", "power", "toughness", "evasive_power",
@@ -109,59 +112,90 @@ def input_numbers(version: int) -> list[str]:
     return [k for k in all_numbers(version) if k not in NOT_INPUTS]
 
 
-def load_rows(pattern: str, ai: str, version: int) -> tuple[list[dict], dict]:
-    """Reads all matching CSVs. Each row gets a 'game_key' (file + game number)
-    so a whole game can be kept together in the test set, and the opponent
-    deck's name (from the file name) for the unseen-deck test."""
-    rows, info = [], {"files": 0, "skipped_files": 0, "games": 0}
+def load_rows(pattern: str, ai: str, version: int):
+    """Reads all matching CSVs into compact number tables (a million+ rows fit in memory).
+    Returns (data, info). data holds, one entry per row:
+        raw       every me_/opp_ board number (in raw_names order)
+        active    1 if it's this player's turn starting
+        won       1 = won, 0 = lost, 0.5 = draw
+        turn      Forge's turn number
+        game_id   one number per game (file + game), so a whole game stays in the test set
+        opponent  the opponent deck's name (from the file name), for the unseen-deck test"""
+    raw_names = [p + k for k in all_numbers(version) for p in ("me_", "opp_")]
+    parts = {"raw": [], "active": [], "won": [], "turn": [], "game_id": [], "opponent": []}
+    info = {"files": 0, "skipped_files": 0, "games": 0, "rows": 0}
+    next_game_id = 0
     for path in sorted(glob.glob(pattern)):
         name = os.path.basename(path)
         if f"_{ai}" not in name:          # e.g. skip "_Default_" check runs
             info["skipped_files"] += 1
             continue
-        with open(path, newline="", encoding="utf-8") as f:
-            file_rows = list(csv.DictReader(f))
-        if version == 2:
-            file_rows = [r for r in file_rows if r.get("version") == "2"]
-        if not file_rows:
-            continue
-        info["files"] += 1
-        info["games"] += len({r["game"] for r in file_rows})
         # file names look like "<our deck..>_vs_<opponent>_run<id>.csv"
         opponent = name.split("_vs_", 1)[-1].rsplit("_run", 1)[0]
-        for r in file_rows:
-            r["game_key"] = name + "#" + r["game"]
-            r["opponent_deck"] = opponent
-            rows.append(r)
-    return rows, info
+        raw, active, won, turn, game = [], [], [], [], []
+        with open(path, newline="", encoding="utf-8") as f:
+            reader = csv.reader(f)
+            header = next(reader, None)
+            if header is None:
+                continue
+            col = {h: i for i, h in enumerate(header)}
+            if version == 2 and "version" not in col:
+                continue                       # an old file: no version-2 numbers
+            missing = [n for n in raw_names if n not in col]
+            if missing:
+                continue                       # a file without these numbers
+            idx = [col[n] for n in raw_names]
+            for r in reader:
+                if version == 2 and r[col["version"]] != "2":
+                    continue
+                raw.append([float(r[i] or 0) for i in idx])
+                active.append(float(r[col["active"]]))
+                won.append(float(r[col["won"]]))
+                turn.append(int(r[col["turn"]]))
+                game.append(r[col["game"]])
+        if not raw:
+            continue
+        # turn this file's game numbers into numbers that are unique across all files
+        ids = {g: next_game_id + i for i, g in enumerate(dict.fromkeys(game))}
+        next_game_id += len(ids)
+        parts["raw"].append(np.array(raw, dtype=np.float32))
+        parts["active"].append(np.array(active, dtype=np.float32))
+        parts["won"].append(np.array(won, dtype=np.float32))
+        parts["turn"].append(np.array(turn, dtype=np.int32))
+        parts["game_id"].append(np.array([ids[g] for g in game], dtype=np.int32))
+        parts["opponent"].append(np.array([opponent] * len(raw)))
+        info["files"] += 1
+        info["games"] += len(ids)
+        info["rows"] += len(raw)
+    if not parts["raw"]:
+        return None, info
+    data = {k: np.concatenate(v) for k, v in parts.items()}
+    data["raw_names"] = raw_names
+    return data, info
 
 
-def to_arrays(rows: list[dict], version: int):
-    """Turns rows into number tables:
+def to_arrays(data, version: int):
+    """Turns the loaded data into the tables the learning uses:
          RAW: every me_/opp_ number (used by the simpler scorekeepers)
          X:   the inputs, "me minus opp" for each input number, plus 'active'
          y:   1 = won, 0 = lost, 0.5 = draw
          turn, opponent deck per row"""
-    raw_names = [p + k for k in all_numbers(version) for p in ("me_", "opp_")]
-    RAW = np.array([[float(r.get(n, 0) or 0) for n in raw_names] for r in rows])
-    col = {n: i for i, n in enumerate(raw_names)}
+    RAW = data["raw"].astype(np.float64)
+    col = {n: i for i, n in enumerate(data["raw_names"])}
     inputs = input_numbers(version)
     X = np.column_stack([RAW[:, col["me_" + k]] - RAW[:, col["opp_" + k]] for k in inputs]
-                        + [np.array([float(r["active"]) for r in rows])])
+                        + [data["active"].astype(np.float64)])
     names = ["diff_" + k for k in inputs] + ["active"]
-    y = np.array([float(r["won"]) for r in rows])
-    turn = np.array([int(r["turn"]) for r in rows])
-    opponent = np.array([r["opponent_deck"] for r in rows])
-    return RAW, col, X, names, y, turn, opponent
+    return RAW, col, X, names, data["won"].astype(np.float64), data["turn"], data["opponent"]
 
 
-def split_games(rows: list[dict], seed: int):
+def split_games(data, seed: int):
     """Picks 20% of the games (not rows) for testing."""
-    keys = sorted({r["game_key"] for r in rows})
-    random.Random(seed).shuffle(keys)
-    test_keys = set(keys[: int(len(keys) * TEST_SHARE)])
-    is_test = np.array([r["game_key"] in test_keys for r in rows])
-    return is_test, len(keys) - len(test_keys), len(test_keys)
+    games = np.unique(data["game_id"])
+    rng = np.random.default_rng(seed)
+    test_games = rng.choice(games, size=int(len(games) * TEST_SHARE), replace=False)
+    is_test = np.isin(data["game_id"], test_games)
+    return is_test, len(games) - len(test_games), len(test_games)
 
 
 # ---------------------------------------------------------------------------
@@ -333,13 +367,13 @@ def main() -> None:
     args = ap.parse_args()
 
     # --- 1. read ---
-    rows, info = load_rows(args.data, args.ai, args.version)
-    if not rows:
-        sys.exit(f"No {args.ai} snapshot rows found for: {args.data}")
-    RAW, col, X, names, y, turn, opponent = to_arrays(rows, args.version)
+    data, info = load_rows(args.data, args.ai, args.version)
+    if data is None:
+        sys.exit(f"No {args.ai} snapshot rows (version {args.version}) found for: {args.data}")
+    RAW, col, X, names, y, turn, opponent = to_arrays(data, args.version)
     nonneg = [i for i, n in enumerate(names) if n.replace("diff_", "", 1) in NEVER_NEGATIVE]
-    is_test, n_train_games, n_test_games = split_games(rows, args.seed)
-    print(f"Read {info['games']} games ({len(rows)} rows) from {info['files']} files; "
+    is_test, n_train_games, n_test_games = split_games(data, args.seed)
+    print(f"Read {info['games']} games ({info['rows']} rows) from {info['files']} files; "
           f"learning from {n_train_games} games, testing on {n_test_games}.")
 
     # --- 2. learn one scorekeeper per game stage, and compare on the test games ---
@@ -354,11 +388,17 @@ def main() -> None:
         learned = measure(sigmoid(X[te] @ w + b), y[te])
         life = measure(calibrate(life_score(RAW[tr], col), y[tr])(life_score(RAW[te], col)), y[te])
         forge = measure(calibrate(forge_score(RAW[tr], col), y[tr])(forge_score(RAW[te], col)), y[te])
-        results.append((stage, lo, hi, int(te.sum()), learned, forge, life))
+        old_only = None
+        if args.version == 2:
+            keep = [i for i, n in enumerate(names) if n == "active" or n.replace("diff_", "", 1) in input_numbers(1)]
+            w1, b1 = fit_logistic(X[tr][:, keep], y[tr], [keep.index(i) for i in nonneg if i in keep])
+            old_only = measure(sigmoid(X[te][:, keep] @ w1 + b1), y[te])
+        results.append((stage, lo, hi, int(te.sum()), learned, forge, life, old_only))
         weights_out[stage] = {"turns": [lo, hi], "bias": float(b),
                               "weights": {n: float(v) for n, v in zip(names, w)}}
+        extra = f" | old numbers only {old_only[0]:.1%}" if old_only else ""
         print(f"  {stage:5s} turns {lo}-{hi if hi < 10_000 else '+'}: picks the winner "
-              f"learned {learned[0]:.1%} | Forge-style {forge[0]:.1%} | life only {life[0]:.1%}")
+              f"learned {learned[0]:.1%}{extra} | Forge-style {forge[0]:.1%} | life only {life[0]:.1%}")
 
     # --- 3. unseen decks ---
     unseen = unseen_deck_test(X, y, RAW, col, turn, opponent, nonneg)
@@ -410,17 +450,21 @@ def main() -> None:
     # --- 6. write the report ---
     lines = [f"# Learned scorekeeper (snapshot version {args.version})", "",
              f"Trained {stamp} on {info['games']} {args.ai}-AI games from {info['files']} snapshot files "
-             f"({len(rows)} rows). {n_test_games} games ({TEST_SHARE:.0%}) were kept aside for testing; "
+             f"({info['rows']} rows). {n_test_games} games ({TEST_SHARE:.0%}) were kept aside for testing; "
              "the numbers below are from those test games only.", "",
              "## How often each scorekeeper picks the real winner", "",
-             "| Game stage | Test rows | Learned | Forge-style formula | Life only |",
-             "|---|---|---|---|---|"]
-    for stage, lo, hi, n, learned, forge, life in results:
+             "| Game stage | Test rows | Learned | Learned, old numbers only | Forge-style formula | Life only |",
+             "|---|---|---|---|---|---|"]
+    for stage, lo, hi, n, learned, forge, life, old_only in results:
         span = f"turns {lo}-{hi}" if hi < 10_000 else f"turns {lo}+"
-        lines.append(f"| {stage} ({span}) | {n} | **{learned[0]:.1%}** | {forge[0]:.1%} | {life[0]:.1%} |")
+        old = f"{old_only[0]:.1%}" if old_only else "-"
+        lines.append(f"| {stage} ({span}) | {n} | **{learned[0]:.1%}** | {old} | {forge[0]:.1%} | {life[0]:.1%} |")
+    if args.version == 2:
+        lines += ["", "'Old numbers only' = the same learning on the same games, without the version-2 numbers "
+                  "(mana held open, kinds of cards in hand). The gap shows what those numbers add."]
     lines += ["", "Log loss (how good the win chances are; lower is better):", "",
               "| Game stage | Learned | Forge-style formula | Life only |", "|---|---|---|---|"]
-    for stage, lo, hi, n, learned, forge, life in results:
+    for stage, lo, hi, n, learned, forge, life, _ in results:
         lines.append(f"| {stage} | {learned[1]:.3f} | {forge[1]:.3f} | {life[1]:.3f} |")
     if unseen:
         lines += ["", "## Decks it has never seen (mid game)", "",
@@ -444,7 +488,7 @@ def main() -> None:
         cells = " | ".join(f"{worth[s][k]:+.1f}" for s in worth)
         lines.append(f"| {k.replace('_', ' ')} | {cells} | {FORGE_WEIGHTS.get(k, 0) / FORGE_WEIGHTS['life']:+.1f} |")
     lines += ["", "A creature's value is 'creatures' + 'power' x its power + 'toughness' x its toughness "
-              "(+ 'evasive power' x power if it flies, has menace or trample; + 'tokens' if it's a token).",
+              "(+ 'evasive power' x power if it flies, has menace or trample). Tokens count like any creature.",
               "", "Notes:",
               "- Forge-style formula is rebuilt from counts (Forge scores each real card), so it is approximate.",
               "- 'Learned' values describe what predicted wins in AI-vs-AI games, not what causes them.",
