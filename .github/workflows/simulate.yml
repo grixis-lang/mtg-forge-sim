@@ -404,6 +404,16 @@ jobs:
           # our_profile=NoBrain and B with our_profile=Brain, so both get their own results file (a blank
           # profile would overwrite the deck's normal results) and differ ONLY in the learned scorekeeper.
           cp forge-build/forge-gui/res/ai/Hardest.ai forge-build/forge-gui/res/ai/NoBrain.ai
+          # The same for each of OUR profiles (Dec 4, 2026), e.g. EsperControl -> EsperControlBrain
+          # (+ learned scorekeeper) and EsperControlNoBrain (exact copy, its own results file).
+          for f in engine/ai_profiles/*.ai; do
+            [ -f "$f" ] || continue
+            n=$(basename "$f" .ai)
+            cp "$f" "forge-build/forge-gui/res/ai/${n}NoBrain.ai"
+            if [ -f engine/scorekeeper/brain_settings.txt ]; then
+              { cat "$f"; echo; cat engine/scorekeeper/brain_settings.txt; } > "forge-build/forge-gui/res/ai/${n}Brain.ai"
+            fi
+          done
           # Stop early if the chosen profile doesn't exist (otherwise Forge would quietly use another one)
           if [ -n "$PROFILE" ] && [ ! -f "forge-build/forge-gui/res/ai/$PROFILE.ai" ]; then
             echo "The AI profile you chose is not in the private repo's engine/ai_profiles/"; exit 1
