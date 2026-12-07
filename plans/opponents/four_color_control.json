@@ -1,0 +1,58 @@
+{
+  "control": {
+    "_why": "Added 2026-12-07 with the deck. Board wipes and burn have few targets against control. Brings in card advantage (Outrageous Robbery, Together as One), a threat (Emeritus of Ideation) and more counters; cuts the sweepers and creature burn.",
+    "in": {
+      "Outrageous Robbery": 2,
+      "Disdainful Stroke": 1,
+      "Emeritus of Ideation": 1,
+      "Together as One": 1,
+      "Spell Snare": 1
+    },
+    "out": {
+      "Day of Judgment": 2,
+      "Avengers Disassembled": 1,
+      "Sear": 2,
+      "Abrade": 1
+    }
+  },
+  "midrange": {
+    "_why": "Added 2026-12-07. Strategic Betrayal (edict + graveyard exile), Torpor Orb against enter triggers and an extra sweeper; cuts the narrow Spell Snares and Flashback.",
+    "in": {
+      "Strategic Betrayal": 2,
+      "Torpor Orb": 1,
+      "Deadly Cover-Up": 1
+    },
+    "out": {
+      "Spell Snare": 2,
+      "Flashback": 2
+    }
+  },
+  "aggro": {
+    "_why": "Added 2026-12-07. Cheap sweepers (Fire Magic, a second Avengers Disassembled), Deadly Cover-Up and Flashfreeze; cuts the slow card draw and Flashback.",
+    "in": {
+      "Fire Magic": 2,
+      "Avengers Disassembled": 1,
+      "Deadly Cover-Up": 1,
+      "Flashfreeze": 1
+    },
+    "out": {
+      "Stock Up": 2,
+      "Flashback": 2,
+      "Consult the Star Charts": 1
+    }
+  },
+  "graveyard": {
+    "_why": "Added 2026-12-07: their best against graveyard-based aggro decks. Strategic Betrayal exiles the graveyard, Torpor Orb stops enter triggers, Fire Magic and Deadly Cover-Up sweep.",
+    "in": {
+      "Strategic Betrayal": 2,
+      "Torpor Orb": 1,
+      "Fire Magic": 2,
+      "Deadly Cover-Up": 1
+    },
+    "out": {
+      "Stock Up": 2,
+      "Flashback": 2,
+      "Spell Snare": 2
+    }
+  }
+}

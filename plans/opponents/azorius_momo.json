@@ -1,0 +1,62 @@
+{
+  "control": {
+    "_why": "Added 2026-12-07 with the deck. Removal has few targets against control. Brings in counterspells and Jace for the long game; cuts the cheap removal, the weakest creatures and two mana Drums.",
+    "in": {
+      "The Theorist, Jace Beleren": 3,
+      "No More Lies": 2,
+      "Spider-Sense": 2
+    },
+    "out": {
+      "Seam Rip": 2,
+      "Erode": 1,
+      "Guiding Hydra": 1,
+      "Nurturing Pixie": 1,
+      "Springleaf Drum": 2
+    }
+  },
+  "midrange": {
+    "_why": "Added 2026-12-07. More cheap removal and Clarion Conqueror (stops activated abilities of artifacts, creatures and planeswalkers). Cuts mana Drums, the blink spells and the weakest creatures.",
+    "in": {
+      "Seam Rip": 2,
+      "The Wondrous Wasp": 1,
+      "Clarion Conqueror": 2,
+      "Pyrrhic Strike": 1
+    },
+    "out": {
+      "Springleaf Drum": 2,
+      "Daydream": 2,
+      "Guiding Hydra": 1,
+      "Nurturing Pixie": 1
+    }
+  },
+  "aggro": {
+    "_why": "Added 2026-12-07. Cheap removal and bigger fliers for the race. Cuts mana Drums, the card-filtering 3-drops and the weakest creatures.",
+    "in": {
+      "Seam Rip": 2,
+      "The Wondrous Wasp": 1,
+      "Clarion Conqueror": 2,
+      "Pyrrhic Strike": 1
+    },
+    "out": {
+      "Springleaf Drum": 2,
+      "Steamcore Scholar": 2,
+      "Guiding Hydra": 1,
+      "Nurturing Pixie": 1
+    }
+  },
+  "graveyard": {
+    "_why": "Added 2026-12-07: their best against graveyard-based aggro decks. Ghost Vacuum eats graveyards, Seam Rip and Pyrrhic Strike remove threats, Clarion Conqueror stops activated abilities.",
+    "in": {
+      "Ghost Vacuum": 1,
+      "Seam Rip": 2,
+      "Clarion Conqueror": 2,
+      "Pyrrhic Strike": 1
+    },
+    "out": {
+      "Springleaf Drum": 2,
+      "Daydream": 2,
+      "Guiding Hydra": 1,
+      "Nurturing Pixie": 1
+    }
+  }
+}
