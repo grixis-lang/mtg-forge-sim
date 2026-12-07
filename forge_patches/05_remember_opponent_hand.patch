@@ -1,5 +1,5 @@
 diff --git a/forge-ai/src/main/java/forge/ai/AiController.java b/forge-ai/src/main/java/forge/ai/AiController.java
-index 4c8d4966..255035b0 100644
+index f43b36a..775e268 100644
 --- a/forge-ai/src/main/java/forge/ai/AiController.java
 +++ b/forge-ai/src/main/java/forge/ai/AiController.java
 @@ -200,6 +200,13 @@ public class AiController {
@@ -17,7 +17,7 @@ index 4c8d4966..255035b0 100644
  
      /** Whether Flat Monte Carlo is switched on for this player. */
 diff --git a/forge-ai/src/main/java/forge/ai/AiProps.java b/forge-ai/src/main/java/forge/ai/AiProps.java
-index aa17b720..b4832bea 100644
+index 274cd29..ea3a362 100644
 --- a/forge-ai/src/main/java/forge/ai/AiProps.java
 +++ b/forge-ai/src/main/java/forge/ai/AiProps.java
 @@ -165,6 +165,9 @@ public enum AiProps {
@@ -31,7 +31,7 @@ index aa17b720..b4832bea 100644
      // EXTRA_ROUNDS to 0 reproduces the original flat Monte Carlo, which is what the A/B benchmark uses as baseline.
      FLAT_MC_EXTRA_ROUNDS("2"),
 diff --git a/forge-ai/src/main/java/forge/ai/HandDisruption.java b/forge-ai/src/main/java/forge/ai/HandDisruption.java
-index 54188eed..10b9ac5e 100644
+index 54188ee..10b9ac5 100644
 --- a/forge-ai/src/main/java/forge/ai/HandDisruption.java
 +++ b/forge-ai/src/main/java/forge/ai/HandDisruption.java
 @@ -90,7 +90,7 @@ public final class HandDisruption {
@@ -45,7 +45,7 @@ index 54188eed..10b9ac5e 100644
              }
 diff --git a/forge-ai/src/main/java/forge/ai/OpponentHandMemory.java b/forge-ai/src/main/java/forge/ai/OpponentHandMemory.java
 new file mode 100644
-index 00000000..5ce3c023
+index 0000000..5ce3c02
 --- /dev/null
 +++ b/forge-ai/src/main/java/forge/ai/OpponentHandMemory.java
 @@ -0,0 +1,199 @@
@@ -249,7 +249,7 @@ index 00000000..5ce3c023
 +    }
 +}
 diff --git a/forge-ai/src/main/java/forge/ai/PlayerControllerAi.java b/forge-ai/src/main/java/forge/ai/PlayerControllerAi.java
-index d26bce86..aeb59d46 100644
+index e290ccc..ea0030c 100644
 --- a/forge-ai/src/main/java/forge/ai/PlayerControllerAi.java
 +++ b/forge-ai/src/main/java/forge/ai/PlayerControllerAi.java
 @@ -594,12 +594,21 @@ public class PlayerControllerAi extends PlayerController {
@@ -294,7 +294,7 @@ index d26bce86..aeb59d46 100644
          return isTargetFriendly
                 ? ComputerUtil.getCardsToDiscardFromFriend(player, p, sa, validCards, min, max)
                 : ComputerUtil.getCardsToDiscardFromOpponent(player, p, sa, validCards, min, max);
-@@ -2002,6 +2023,16 @@ public class PlayerControllerAi extends PlayerController {
+@@ -2067,6 +2088,16 @@ public class PlayerControllerAi extends PlayerController {
          if (delayedReveal != null) {
              reveal(delayedReveal);
          }
@@ -312,10 +312,10 @@ index d26bce86..aeb59d46 100644
      }
  
 diff --git a/forge-ai/src/main/java/forge/ai/ability/ChangeZoneAi.java b/forge-ai/src/main/java/forge/ai/ability/ChangeZoneAi.java
-index b5fef498..102ba3c4 100644
+index df2a188..a038f73 100644
 --- a/forge-ai/src/main/java/forge/ai/ability/ChangeZoneAi.java
 +++ b/forge-ai/src/main/java/forge/ai/ability/ChangeZoneAi.java
-@@ -285,6 +285,11 @@ public class ChangeZoneAi extends SpellAbilityAi {
+@@ -296,6 +296,11 @@ public class ChangeZoneAi extends SpellAbilityAi {
          }
          final String destination = sa.getParam("Destination");
  
@@ -328,7 +328,7 @@ index b5fef498..102ba3c4 100644
              if (!source.ignoreLegendRule() && ai.isCardInPlay(source.getName())) {
                  return new AiAbilityDecision(0, AiPlayDecision.WouldDestroyLegend);
 diff --git a/forge-ai/src/main/java/forge/ai/ability/DiscardAi.java b/forge-ai/src/main/java/forge/ai/ability/DiscardAi.java
-index f861c2bd..8079757f 100644
+index f861c2b..8079757 100644
 --- a/forge-ai/src/main/java/forge/ai/ability/DiscardAi.java
 +++ b/forge-ai/src/main/java/forge/ai/ability/DiscardAi.java
 @@ -44,6 +44,11 @@ public class DiscardAi extends SpellAbilityAi {
@@ -344,7 +344,7 @@ index f861c2bd..8079757f 100644
  
          if (sa.usesTargeting()) {
 diff --git a/forge-ai/src/main/java/forge/ai/simulation/HiddenInfoShuffler.java b/forge-ai/src/main/java/forge/ai/simulation/HiddenInfoShuffler.java
-index 2f356488..0e5a6dd3 100644
+index 0134ea7..5ef35e4 100644
 --- a/forge-ai/src/main/java/forge/ai/simulation/HiddenInfoShuffler.java
 +++ b/forge-ai/src/main/java/forge/ai/simulation/HiddenInfoShuffler.java
 @@ -53,8 +53,8 @@ public final class HiddenInfoShuffler {
@@ -358,7 +358,7 @@ index 2f356488..0e5a6dd3 100644
  
              final List<Card> pool = new ArrayList<>(hiddenHandSlots.size() + hiddenLibrarySlots.size());
              for (final int slot : hiddenHandSlots) {
-@@ -83,21 +83,27 @@ public final class HiddenInfoShuffler {
+@@ -83,22 +83,28 @@ public final class HiddenInfoShuffler {
          }
      }
  
@@ -382,10 +382,11 @@ index 2f356488..0e5a6dd3 100644
          if (!(orig instanceof Card)) {
              return false; // cannot tell what the AI knows about it, so never move it
          }
+         final Card card = (Card) orig;
 +        // REMEMBER_OPPONENT_HAND: a card we saw in the opponent's hand (and that is still there) is known
-+        if (forge.ai.OpponentHandMemory.aiKnows(viewerOrig, (Card) orig)) {
++        if (forge.ai.OpponentHandMemory.aiKnows(viewerOrig, card)) {
 +            return false;
 +        }
-         return !((Card) orig).getView().canBeShownTo(viewer);
-     }
- }
+         // a card that was revealed and left on top of its library stays where everyone saw it
+         if (card == card.getOwner().getKnownTopCard() && card.getOwner().isKnownTopCardStillOnTop()) {
+             return false;
