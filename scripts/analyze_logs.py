@@ -100,7 +100,9 @@ CREATURE = re.compile(r"^Turn: Creature turn=(\d+) power=(-?\d+) toughness=(-?\d
 # "Zone Change: Sacrifice turn=9 id=57 creature=yes token=no | card=X | cause=Y | cause_player=P1 | player=P1"
 # "Life: LifeLoss turn=9 amount=1 | source=Z | source_player=P1 | player=P2"
 # Forge patch 27: one line per chosen mode of a "Choose one" card
-CHARM = re.compile(r"^Turn: Charm turn=(\d+) trigger=(yes|no) \| card=(.+?) \| mode=(\S+) \| text=(.*?) \| player=(.+)$")
+# step= was added by Forge patch 30 (the game step when the mode was chosen); older logs don't have it
+CHARM = re.compile(r"^Turn: Charm turn=(\d+) trigger=(yes|no) \| card=(.+?) \| mode=(\S+) \| text=(.*?)"
+                   r"(?: \| step=(\S+))? \| player=(.+)$")
 SACRIFICE = re.compile(r"^Zone Change: Sacrifice turn=(\d+) id=(\d+) creature=(yes|no) token=(yes|no) "
                        r"\| card=(.+?) \| cause=(.+?) \| cause_player=(.+?) \| player=(.+)$")
 LIFELOSS = re.compile(r"^Life: LifeLoss turn=(\d+) amount=(\d+) \| source=(.+?) \| source_player=(.+?) "
@@ -231,7 +233,7 @@ def new_game() -> dict:
         "creature_sizes": [],     # patch 22: (forge turn, side, id, name, power, toughness, p1p1, m1m1)
         # patch 23: each entry is a dict; "n" is the line number inside the game, so we know the order
         "sacrifices": [],         # {"n", "turn", "id", "card", "creature", "token", "cause", "cause_side", "side"}
-        "charms": [],             # {"turn", "our_turn", "trigger", "card", "mode", "text", "side", "snap", "score", "on_our_turn"}
+        "charms": [],             # {"turn", "our_turn", "trigger", "card", "mode", "text", "step", "side", "snap", "score", "on_our_turn"}
         "life_loss": [],          # {"n", "turn", "amount", "source", "source_side", "side"} (not damage)
         "line_no": 0,
         "turn_side": {},          # forge turn -> "us"/"opp": whose turn it was
@@ -336,7 +338,7 @@ def parse(log_text: str, ours: str, kinds: dict[str, tuple[str, int]] | None = N
             g["charms"].append({
                 "turn": int(m.group(1)), "our_turn": g["our_turn_index"], "trigger": m.group(2) == "yes",
                 "card": m.group(3).strip(), "mode": m.group(4), "text": m.group(5).strip(),
-                "side": side(m.group(6)), "snap": snap, "score": position(snap),
+                "step": m.group(6) or "", "side": side(m.group(7)), "snap": snap, "score": position(snap),
                 "on_our_turn": g["turn_side"].get(g["forge_turn"]) == "us"})
             continue
 
@@ -988,10 +990,15 @@ def charm_report(games: list[dict]) -> list[str]:
         return out + ["No Charm lines in these logs (they need Forge patch 27_log_charm_modes).", ""]
     out += ["One row per card and mode we chose. Life and board are at the moment the mode was chosen. "
             "\"Behind\" = position score below -" + str(SWING) + " (creatures, power, lands and life; see "
-            "\"Position by round\"). Win % = our win rate in games where we chose that mode at least once.", "",
-            "| Card | Mode | Text | Times | Games | Avg our turn | On our turn | Our life | Their life "
+            "\"Position by round\"). Win % = our win rate in games where we chose that mode at least once. "
+            "After blocks = chosen on their turn after blockers were declared (the block-then-sacrifice play; "
+            "needs Forge patch 30's step= field).", "",
+            "| Card | Mode | Text | Times | Games | Avg our turn | On our turn | After blocks | Our life | Their life "
             "| Their creatures | Their power | Behind | Win % |",
-            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    def after_blocks(c: dict) -> bool:
+        return c["step"] == "COMBAT_DECLARE_BLOCKERS" and not c["on_our_turn"]
+
     groups: dict[tuple[str, str], list] = {}
     for gi, c in rows:
         groups.setdefault((c["card"], c["mode"]), []).append((gi, c))
@@ -1002,6 +1009,7 @@ def charm_report(games: list[dict]) -> list[str]:
         text = lst[0][1]["text"][:60]
         out.append(f"| {card} | {mode} | {text} | {k} | {len(gids)} | {avg(lambda c: c['our_turn']):.1f} "
                    f"| {100 * sum(c['on_our_turn'] for _, c in lst) / k:.0f}% "
+                   f"| {sum(after_blocks(c) for _, c in lst)} "
                    f"| {avg(lambda c: c['snap'][1]):.1f} | {avg(lambda c: c['snap'][2]):.1f} "
                    f"| {avg(lambda c: c['snap'][6]):.1f} | {avg(lambda c: c['snap'][8]):.1f} "
                    f"| {100 * sum(c['score'] < -SWING for _, c in lst) / k:.0f}% "

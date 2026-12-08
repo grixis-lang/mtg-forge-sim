@@ -1,0 +1,390 @@
+diff --git a/forge-ai/src/main/java/forge/ai/AiBlockController.java b/forge-ai/src/main/java/forge/ai/AiBlockController.java
+index 4dfcdd5..7c1f736 100644
+--- a/forge-ai/src/main/java/forge/ai/AiBlockController.java
++++ b/forge-ai/src/main/java/forge/ai/AiBlockController.java
+@@ -1236,6 +1236,9 @@ public class AiBlockController {
+         // non-lethal blockers that won't kill the attacker but won't die to it as well
+         makeGangNonLethalBlocks(combat);
+ 
++        // mtg-forge-sim patch 30: a creature token blocks so a "sacrifice to draw" card in hand can use it (see CharmPlan)
++        makeSacrificeOutletBlocks(combat);
++
+         //Check for validity of blocks in case something slipped through
+         for (Card attacker : attackers) {
+             if (!CombatUtil.canAttackerBeBlockedWithAmount(attacker, combat.getBlockers(attacker).size(), combat)) {
+@@ -1247,6 +1250,55 @@ public class AiBlockController {
+         }
+     }
+ 
++    /**
++     * mtg-forge-sim patch 30: the block for the block-then-sacrifice play.
++     * <p>
++     * Forge only chump-blocks when its life is in danger. But when we hold a "Choose one" card with the
++     * AIModePriority hint and a sacrifice-to-draw mode that takes blocking tokens, and can cast it now, a creature
++     * token that blocks an attacker loses nothing: after blockers are declared we sacrifice it to draw (CharmPlan),
++     * the attacker stays blocked and deals us no damage. So one unused creature token blocks the unblocked
++     * attacker without trample that would deal us the most damage. (With trample the damage would go through
++     * anyway once the token is gone.) Not used when this controller only predicts another player's blocks.
++     */
++    private void makeSacrificeOutletBlocks(final Combat combat) {
++        AITimeoutTracker.check();
++        // 1. Only for our own real blocks, and only when we can cast such a card right now
++        if (checkingOther || !CharmPlan.canCastSacrificeDrawNow(ai)) {
++            return;
++        }
++        // 2. Find the unblocked attacker without trample that hits hardest, and a free token that can block it alone
++        Card bestAttacker = null;
++        Card bestToken = null;
++        for (final Card attacker : attackers) {
++            // (same exclusions as Forge's chump blocks: needs 2+ blockers, deals damage as though unblocked, afflict)
++            if (combat.isBlocked(attacker) || attacker.hasKeyword(Keyword.TRAMPLE)
++                    || attacker.getNetCombatDamage() <= 0
++                    || !CombatUtil.canAttackerBeBlockedWithAmount(attacker, 1, combat)
++                    || CombatUtil.getMinNumBlockersForAttacker(attacker, combat.getDefenderPlayerByAttacker(attacker)) > 1
++                    || StaticAbilityAssignCombatDamageAsUnblocked.assignCombatDamageAsUnblocked(attacker)
++                    || ComputerUtilCombat.attackerHasThreateningAfflict(attacker, ai)) {
++                continue;
++            }
++            if (bestAttacker != null && attacker.getNetCombatDamage() <= bestAttacker.getNetCombatDamage()) {
++                continue;
++            }
++            for (final Card blocker : blockersLeft) {
++                if (blocker.isToken() && !combat.isBlocking(blocker) && CombatUtil.canBlock(attacker, blocker, combat)) {
++                    bestAttacker = attacker;
++                    bestToken = blocker;
++                    break;
++                }
++            }
++        }
++        // 3. Declare that one block (one card in hand, one sacrifice)
++        if (bestAttacker != null) {
++            combat.addBlocker(bestAttacker, bestToken);
++            blockersLeft.remove(bestToken);
++            attackersLeft.remove(bestAttacker);
++            blockedButUnkilled.add(bestAttacker);
++        }
++    }
++
+     public static CardCollection orderBlockers(Card attacker, CardCollection blockers) {
+         // ordering of blockers, sort by evaluate, then try to kill the best
+         int damage = attacker.getNetCombatDamage();
+diff --git a/forge-ai/src/main/java/forge/ai/CharmPlan.java b/forge-ai/src/main/java/forge/ai/CharmPlan.java
+new file mode 100644
+index 0000000..626d0a4
+--- /dev/null
++++ b/forge-ai/src/main/java/forge/ai/CharmPlan.java
+@@ -0,0 +1,223 @@
++package forge.ai;
++
++import forge.game.ability.ApiType;
++import forge.game.ability.effects.CharmEffect;
++import forge.game.card.Card;
++import forge.game.card.CardLists;
++import forge.game.card.CounterEnumType;
++import forge.game.combat.Combat;
++import forge.game.cost.Cost;
++import forge.game.keyword.Keyword;
++import forge.game.phase.PhaseHandler;
++import forge.game.phase.PhaseType;
++import forge.game.player.Player;
++import forge.game.spellability.AbilitySub;
++import forge.game.spellability.SpellAbility;
++import forge.game.zone.ZoneType;
++
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.List;
++
++/**
++ * mtg-forge-sim patch 30: a board-aware plan for "Choose one" cards.
++ * <p>
++ * Only cards that carry the AI hint {@code SVar:AIModePriority} use it, for example
++ * {@code SVar:AIModePriority:Destroy,GainLife,Draw}. Every other modal card plays exactly as before.
++ * <p>
++ * The plan, in order (the hint lists the order of the modes):
++ * <ol>
++ * <li>Try the modes in the listed order (Forge normally shuffles them and takes the first one it likes).</li>
++ * <li>"Gain life" only when our life is low (10 or less) or we are in danger in this combat, and not while we are
++ * ahead on the battlefield with 3 or more other cards in hand (then we hold the card).</li>
++ * <li>"You may sacrifice a permanent. If you do, draw" has a best moment: one of our creature tokens has blocked,
++ * would die in the fight and would not kill its attacker. Sacrificing it after blockers are declared and before
++ * damage keeps the attacker blocked (no damage to us, unless it has trample), and the token turns into cards
++ * instead of dying for nothing. Against trample we only do it when we stay above 10 life.</li>
++ * <li>Outside that moment the draw mode only sacrifices a permanent that isn't a creature (a spare Food or Map
++ * token from the card's AIPreference SacCost list), and only when we are behind on the battlefield or have 2 or
++ * fewer other cards in hand.</li>
++ * <li>Otherwise the card is held.</li>
++ * </ol>
++ * The block AI (AiBlockController) also uses this class: when we hold such a card and can cast it, one creature
++ * token may block an attacker without trample, so the sacrifice moment can happen at all.
++ */
++public final class CharmPlan {
++
++    /** The card hint that switches the plan on, with the mode order as its value. */
++    public static final String HINT = "AIModePriority";
++    /** "Low life": at or below this, gaining life is worth a card. */
++    static final int LOW_LIFE = 10;
++    /** "A good hand": this many other cards in hand or more. */
++    static final int GOOD_HAND = 3;
++
++    /** Utility class: only static methods, never created. */
++    private CharmPlan() {
++    }
++
++    /** True when the card carries the plan hint. */
++    public static boolean hasPlan(final Card host) {
++        return host != null && host.hasSVar(HINT);
++    }
++
++    /**
++     * 1. Puts the modes in the order of the card's hint. Modes the hint doesn't name go last. The sort keeps the
++     * order of equal modes, so modes the hint doesn't rank stay shuffled.
++     */
++    public static void sortByPriority(final Card host, final List<AbilitySub> choices) {
++        if (!hasPlan(host) || choices == null) {
++            return;
++        }
++        final List<String> order = new ArrayList<>();
++        for (final String api : host.getSVar(HINT).split(",")) {
++            order.add(api.trim());
++        }
++        choices.sort(Comparator.comparingInt(sub -> rank(order, sub)));
++    }
++
++    /** The mode's place in the hint's order; unknown modes after all known ones. */
++    private static int rank(final List<String> order, final AbilitySub sub) {
++        final int i = sub.getApi() == null ? -1 : order.indexOf(sub.getApi().name());
++        return i < 0 ? order.size() : i;
++    }
++
++    /** True for a "you may sacrifice a permanent. If you do, draw" mode. */
++    public static boolean isSacrificeDrawMode(final SpellAbility sub) {
++        return sub.hasParam("UnlessCost") && sub.hasParam("UnlessSwitched")
++                && sub.getParam("UnlessCost").startsWith("Sac<");
++    }
++
++    /**
++     * A player's "board presence": Forge's own creature score for each creature, and the simulation's score for
++     * each planeswalker (50 + 30 per mana value + 2 per loyalty, as in GameStateEvaluator).
++     */
++    public static int boardScore(final Player p) {
++        int score = 0;
++        for (final Card c : p.getCreaturesInPlay()) {
++            score += ComputerUtilCard.evaluateCreature(c);
++        }
++        for (final Card c : p.getPlaneswalkersInPlay()) {
++            score += 50 + 30 * c.getCMC() + 2 * c.getCounters(CounterEnumType.LOYALTY);
++        }
++        return score;
++    }
++
++    /** "Ahead on the battlefield": our board presence is at least as big as all opponents' together. */
++    public static boolean aheadOnBoard(final Player ai) {
++        int theirs = 0;
++        for (final Player opp : ai.getOpponents()) {
++            theirs += boardScore(opp);
++        }
++        return boardScore(ai) >= theirs;
++    }
++
++    /** Cards in our hand, not counting the modal card itself. */
++    public static int otherCardsInHand(final Player ai, final Card host) {
++        int n = ai.getCardsIn(ZoneType.Hand).size();
++        if (host != null && ai.getCardsIn(ZoneType.Hand).contains(host)) {
++            n--;
++        }
++        return n;
++    }
++
++    /** 5. Hold the card: we're ahead on the battlefield and have a good hand. */
++    public static boolean holdForNow(final Player ai, final Card host) {
++        return aheadOnBoard(ai) && otherCardsInHand(ai, host) >= GOOD_HAND;
++    }
++
++    /**
++     * 3. The block-then-sacrifice moment. Returns our creature token that blocked and should be sacrificed now,
++     * or null when it isn't that moment.
++     */
++    public static Card blockTrickToken(final Player ai) {
++        // 3a. Only on the opponent's turn, after blockers are declared, before combat damage
++        final PhaseHandler ph = ai.getGame().getPhaseHandler();
++        final Combat combat = ph.getCombat();
++        if (combat == null || ph.isPlayerTurn(ai) || !ph.is(PhaseType.COMBAT_DECLARE_BLOCKERS)) {
++            return null;
++        }
++        for (final Card token : ai.getCreaturesInPlay()) {
++            // 3b. One of our creature tokens that is blocking and would die in the fight
++            if (!token.isToken() || !combat.isBlocking(token)
++                    || !ComputerUtilCombat.blockerWouldBeDestroyed(ai, token, combat)) {
++                continue;
++            }
++            boolean trample = false;
++            boolean killsAttacker = false;
++            for (final Card attacker : combat.getAttackersBlockedBy(token)) {
++                trample |= attacker.hasKeyword(Keyword.TRAMPLE);
++                killsAttacker |= ComputerUtilCombat.attackerWouldBeDestroyed(ai, attacker, combat);
++            }
++            // 3c. A trade is better than a sacrifice: keep the token in the fight
++            if (killsAttacker) {
++                continue;
++            }
++            // 3d. Trample: without the blocker, the attacker's damage reaches us. Only when we stay above 10 life.
++            if (trample && ComputerUtilCombat.lifeThatWouldRemain(ai, combat) - token.getNetToughness() <= LOW_LIFE) {
++                continue;
++            }
++            return token;
++        }
++        return null;
++    }
++
++    /**
++     * True when this mode of a planned card should be chosen now as the block-then-sacrifice play: it's the draw
++     * mode, it's the moment, and the card's sacrifice list lets the AI pay.
++     */
++    public static boolean isBlockTrickMode(final Player ai, final SpellAbility sa, final AbilitySub sub) {
++        if (!hasPlan(sa.getHostCard()) || !isSacrificeDrawMode(sub) || blockTrickToken(ai) == null) {
++            return false;
++        }
++        final Cost unless = new Cost(sub.getParam("UnlessCost"), true);
++        return ComputerUtilCost.checkSacrificeCost(ai, unless, sub.getHostCard(), sub, true);
++    }
++
++    /**
++     * 4. Outside the block moment: is there a permanent on the card's sacrifice list (AIPreference SacCost) that
++     * isn't a creature? (A spare Food or Map token, not one of our creatures.)
++     */
++    public static boolean hasSpareNonCreature(final Player ai, final AbilitySub sub) {
++        final Card host = sub.getHostCard();
++        for (final String group : host.getSVar("AIPreference").split("\\|")) {
++            final String[] parts = group.trim().split("\\$");
++            if (parts.length < 2 || !"SacCost".equals(parts[0])) {
++                continue;
++            }
++            for (final String valid : parts[1].split(",")) {
++                for (final Card c : CardLists.getValidCards(ai.getCardsIn(ZoneType.Battlefield), valid.trim(), ai, host, sub)) {
++                    if (!c.isCreature()) {
++                        return true;
++                    }
++                }
++            }
++        }
++        return false;
++    }
++
++    /**
++     * For the block AI: do we hold a planned card with a sacrifice-to-draw mode whose sacrifice list takes a
++     * blocking token, and can we pay for it now?
++     */
++    public static boolean canCastSacrificeDrawNow(final Player ai) {
++        for (final Card c : ai.getCardsIn(ZoneType.Hand)) {
++            if (!hasPlan(c) || !c.getSVar("AIPreference").contains("blocking")) {
++                continue;
++            }
++            for (final SpellAbility sa : c.getSpells()) {
++                if (sa.getApi() != ApiType.Charm) {
++                    continue;
++                }
++                sa.setActivatingPlayer(ai);
++                boolean hasDrawMode = false;
++                for (final AbilitySub sub : CharmEffect.makePossibleOptions(sa)) {
++                    hasDrawMode |= isSacrificeDrawMode(sub);
++                }
++                if (hasDrawMode && ComputerUtilCost.canPayCost(sa, ai, false)) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++}
+diff --git a/forge-ai/src/main/java/forge/ai/ability/CharmAi.java b/forge-ai/src/main/java/forge/ai/ability/CharmAi.java
+index 505e113..496b99c 100644
+--- a/forge-ai/src/main/java/forge/ai/ability/CharmAi.java
++++ b/forge-ai/src/main/java/forge/ai/ability/CharmAi.java
+@@ -60,6 +60,8 @@ public class CharmAi extends SpellAbilityAi {
+             if (num < choices.size()) {
+                 Collections.shuffle(choices, MyRandom.getRandom());
+             }
++            // mtg-forge-sim patch 30: a card with the AIModePriority hint tries its modes in that order (see CharmPlan)
++            CharmPlan.sortByPriority(source, choices);
+ 
+             /*
+              * The generic chooseOptionsAi uses canPlayAi() to determine good choices
+@@ -142,6 +144,14 @@ public class CharmAi extends SpellAbilityAi {
+         for (AbilitySub sub : choices) {
+             handleDependentModes(sa, chosen, sub);
+             sub.setActivatingPlayer(ai);
++            // mtg-forge-sim patch 30: our creature token blocked and would die: sacrifice it to draw now (see CharmPlan)
++            if (CharmPlan.isBlockTrickMode(ai, sa, sub)) {
++                chosen.add(sub);
++                if (chosen.size() == num) {
++                    break;
++                }
++                continue;
++            }
+             // mtg-forge-sim patch 28: skip modes that waste the card right now (see skipModeForNow)
+             if (skipModeForNow(ai, sub)) {
+                 continue;
+@@ -222,18 +232,34 @@ public class CharmAi extends SpellAbilityAi {
+      * </ul>
+      * Only the first pass skips them. A triggered "Choose one" must still pick a mode, and the second and third
+      * passes below can still pick these.
++     * <p>
++     * mtg-forge-sim patch 30 adds two rules for cards with the AIModePriority hint (see CharmPlan): gain life is
++     * also skipped while we're ahead on the battlefield with 3+ other cards in hand, and the sacrifice-to-draw mode
++     * (outside the block-then-sacrifice moment) needs a non-creature to sacrifice and us behind or low on cards.
+      */
+     private static boolean skipModeForNow(final Player ai, final AbilitySub sub) {
++        final Card host = sub.getHostCard();
+         if (sub.getApi() == forge.game.ability.ApiType.GainLife) {
+             final forge.game.combat.Combat combat = ai.getGame().getCombat();
+-            final boolean lifeLow = ai.getLife() <= 10
+-                    || (combat != null && ComputerUtilCombat.lifeInDanger(ai, combat));
+-            return !lifeLow;
++            if (combat != null && ComputerUtilCombat.lifeInDanger(ai, combat)) {
++                return false; // in danger in this combat: always worth it
++            }
++            if (ai.getLife() > 10) {
++                return true; // life is fine
++            }
++            // mtg-forge-sim patch 30: a planned card is held while we're ahead with a good hand, even at low life
++            return CharmPlan.hasPlan(host) && CharmPlan.holdForNow(ai, host);
+         }
+-        if (sub.hasParam("UnlessCost") && sub.hasParam("UnlessSwitched")
+-                && sub.getParam("UnlessCost").startsWith("Sac<")) {
++        if (CharmPlan.isSacrificeDrawMode(sub)) {
+             final forge.game.cost.Cost unless = new forge.game.cost.Cost(sub.getParam("UnlessCost"), true);
+-            return !ComputerUtilCost.checkSacrificeCost(ai, unless, sub.getHostCard(), sub, true);
++            if (!ComputerUtilCost.checkSacrificeCost(ai, unless, host, sub, true)) {
++                return true; // nothing we're willing to sacrifice
++            }
++            // mtg-forge-sim patch 30: outside the block moment, a planned card draws only when we're behind on the
++            // battlefield or low on cards, and only by sacrificing a permanent that isn't a creature
++            if (CharmPlan.hasPlan(host)) {
++                return CharmPlan.holdForNow(ai, host) || !CharmPlan.hasSpareNonCreature(ai, sub);
++            }
+         }
+         return false;
+     }
+diff --git a/forge-game/src/main/java/forge/game/CharmLog.java b/forge-game/src/main/java/forge/game/CharmLog.java
+index 15d3cfe..813122b 100644
+--- a/forge-game/src/main/java/forge/game/CharmLog.java
++++ b/forge-game/src/main/java/forge/game/CharmLog.java
+@@ -21,7 +21,7 @@ import java.util.List;
+  * <p>
+  * Example line, as it appears in the game log:
+  * <pre>
+- * Turn: Charm turn=7 trigger=no | card=Some Charm | mode=GainLife | text=You gain 5 life. | player=Ai(1)-our_deck
++ * Turn: Charm turn=7 trigger=no | card=Some Charm | mode=GainLife | text=You gain 5 life. | step=END_OF_TURN | player=Ai(1)-our_deck
+  * </pre>
+  * Read by mtg-forge-sim's scripts/analyze_logs.py ("Modal cards" section).
+  */
+@@ -58,6 +58,8 @@ public final class CharmLog {
+             sb.append(" | card=").append(sa.getHostCard().getName());
+             sb.append(" | mode=").append(mode.getApi() == null ? "unknown" : mode.getApi().name());
+             sb.append(" | text=").append(shortText(mode.getParam("SpellDescription")));
++            // mtg-forge-sim patch 30: the game step (COMBAT_DECLARE_BLOCKERS = cast after blockers were declared)
++            sb.append(" | step=").append(game.getPhaseHandler().getPhase() == null ? "none" : game.getPhaseHandler().getPhase().name());
+             sb.append(" | player=").append(p == null ? "unknown" : p.getName());
+             // 3. Add it to the game log (TURN: shown with the "Turn: " prefix, like our other info lines)
+             game.fireEvent(new GameEventAddLog(GameLogEntryType.TURN, sb.toString()));
