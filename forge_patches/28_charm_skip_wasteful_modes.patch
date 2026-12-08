@@ -1,0 +1,49 @@
+diff --git a/forge-ai/src/main/java/forge/ai/ability/CharmAi.java b/forge-ai/src/main/java/forge/ai/ability/CharmAi.java
+index 73865e6..72368ba 100644
+--- a/forge-ai/src/main/java/forge/ai/ability/CharmAi.java
++++ b/forge-ai/src/main/java/forge/ai/ability/CharmAi.java
+@@ -142,6 +142,10 @@ public class CharmAi extends SpellAbilityAi {
+         for (AbilitySub sub : choices) {
+             handleDependentModes(sa, chosen, sub);
+             sub.setActivatingPlayer(ai);
++            // mtg-forge-sim patch 28: skip modes that waste the card right now (see skipModeForNow)
++            if (skipModeForNow(ai, sub)) {
++                continue;
++            }
+             // TODO instead of shuffling check all to sort by AiAbilityDecision rating
+             if (SpellApiToAi.Converter.get(sub).canPlayWithSubs(ai, sub).willingToPlay() && canPayForAdditionalMode(sa, chosen, sub, ai)) {
+                 if (pawprintLimit > 0) {
+@@ -207,6 +211,33 @@ public class CharmAi extends SpellAbilityAi {
+         return chosen;
+     }
+ 
++    /**
++     * mtg-forge-sim patch 28: modes the first pass should not pick right now.
++     * <ul>
++     * <li>A "gain life" mode while our life is fine (above 10 and not in danger in this combat). Forge's life-gain AI
++     * treats instant life gain as a spare-mana play at the end of the opponent's turn, so a "Choose one" card was
++     * spent on 5 life at 20 life, instead of being kept for its other modes or for when life matters.</li>
++     * <li>A "you may sacrifice a permanent. If you do, draw" mode (UnlessCost with UnlessSwitched) when we have nothing
++     * we're willing to sacrifice (the card's AIPreference SacCost list): the mode would then do nothing.</li>
++     * </ul>
++     * Only the first pass skips them. A triggered "Choose one" must still pick a mode, and the second and third
++     * passes below can still pick these.
++     */
++    private static boolean skipModeForNow(final Player ai, final AbilitySub sub) {
++        if (sub.getApi() == forge.game.ability.ApiType.GainLife) {
++            final forge.game.combat.Combat combat = ai.getGame().getCombat();
++            final boolean lifeLow = ai.getLife() <= 10
++                    || (combat != null && ComputerUtilCombat.lifeInDanger(ai, combat));
++            return !lifeLow;
++        }
++        if (sub.hasParam("UnlessCost") && sub.hasParam("UnlessSwitched")
++                && sub.getParam("UnlessCost").startsWith("Sac<")) {
++            final forge.game.cost.Cost unless = new forge.game.cost.Cost(sub.getParam("UnlessCost"), true);
++            return !ComputerUtilCost.checkSacrificeCost(ai, unless, sub.getHostCard(), sub, true);
++        }
++        return false;
++    }
++
+     private List<AbilitySub> chooseTriskaidekaphobia(List<AbilitySub> choices, final Player ai) {
+         List<AbilitySub> chosenList = Lists.newArrayList();
+         if (choices == null || choices.isEmpty()) { return chosenList; }

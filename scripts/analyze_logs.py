@@ -99,6 +99,8 @@ CREATURE = re.compile(r"^Turn: Creature turn=(\d+) power=(-?\d+) toughness=(-?\d
 # Patch 23 (23_log_sacrifices): one line per sacrificed permanent, and one line per non-damage life loss:
 # "Zone Change: Sacrifice turn=9 id=57 creature=yes token=no | card=X | cause=Y | cause_player=P1 | player=P1"
 # "Life: LifeLoss turn=9 amount=1 | source=Z | source_player=P1 | player=P2"
+# Forge patch 27: one line per chosen mode of a "Choose one" card
+CHARM = re.compile(r"^Turn: Charm turn=(\d+) trigger=(yes|no) \| card=(.+?) \| mode=(\S+) \| text=(.*?) \| player=(.+)$")
 SACRIFICE = re.compile(r"^Zone Change: Sacrifice turn=(\d+) id=(\d+) creature=(yes|no) token=(yes|no) "
                        r"\| card=(.+?) \| cause=(.+?) \| cause_player=(.+?) \| player=(.+)$")
 LIFELOSS = re.compile(r"^Life: LifeLoss turn=(\d+) amount=(\d+) \| source=(.+?) \| source_player=(.+?) "
@@ -229,6 +231,7 @@ def new_game() -> dict:
         "creature_sizes": [],     # patch 22: (forge turn, side, id, name, power, toughness, p1p1, m1m1)
         # patch 23: each entry is a dict; "n" is the line number inside the game, so we know the order
         "sacrifices": [],         # {"n", "turn", "id", "card", "creature", "token", "cause", "cause_side", "side"}
+        "charms": [],             # {"turn", "our_turn", "trigger", "card", "mode", "text", "side", "snap", "score", "on_our_turn"}
         "life_loss": [],          # {"n", "turn", "amount", "source", "source_side", "side"} (not damage)
         "line_no": 0,
         "turn_side": {},          # forge turn -> "us"/"opp": whose turn it was
@@ -325,6 +328,16 @@ def parse(log_text: str, ours: str, kinds: dict[str, tuple[str, int]] | None = N
         if m:
             if is_ours(m.group(5)):
                 g["ai_debug"].append((m.group(1), m.group(3), m.group(4).strip()))
+            continue
+
+        m = CHARM.match(line)
+        if m:
+            snap = snapshot(g["forge_turn"])           # life and board right now
+            g["charms"].append({
+                "turn": int(m.group(1)), "our_turn": g["our_turn_index"], "trigger": m.group(2) == "yes",
+                "card": m.group(3).strip(), "mode": m.group(4), "text": m.group(5).strip(),
+                "side": side(m.group(6)), "snap": snap, "score": position(snap),
+                "on_our_turn": g["turn_side"].get(g["forge_turn"]) == "us"})
             continue
 
         m = SACRIFICE.match(line)
@@ -960,6 +973,51 @@ def creature_size_report(games: list[dict]) -> list[str]:
     return out
 
 
+def charm_report(games: list[dict]) -> list[str]:
+    """Section: which mode we chose for each "Choose one" card, and the board at that moment (needs Forge patch 27).
+
+    For each card and mode: how often, on which of our turns, our life and theirs, their creatures and power,
+    how often we were behind (position score below -SWING, the same score as "Position by round"), and our
+    win % in games where we chose that mode at least once.
+    """
+    out = ["", "## Modal cards: which mode, and the board when it was chosen", ""]
+    rows = [(gi, c) for gi, g in enumerate(games) for c in g["charms"] if c["side"] == "us"]
+    if not rows:
+        if any(g["charms"] for g in games):
+            return out + ["We cast no \"Choose one\" cards in these games.", ""]
+        return out + ["No Charm lines in these logs (they need Forge patch 27_log_charm_modes).", ""]
+    out += ["One row per card and mode we chose. Life and board are at the moment the mode was chosen. "
+            "\"Behind\" = position score below -" + str(SWING) + " (creatures, power, lands and life; see "
+            "\"Position by round\"). Win % = our win rate in games where we chose that mode at least once.", "",
+            "| Card | Mode | Text | Times | Games | Avg our turn | On our turn | Our life | Their life "
+            "| Their creatures | Their power | Behind | Win % |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    groups: dict[tuple[str, str], list] = {}
+    for gi, c in rows:
+        groups.setdefault((c["card"], c["mode"]), []).append((gi, c))
+    for (card, mode), lst in sorted(groups.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
+        k = len(lst)
+        gids = sorted({gi for gi, _ in lst})
+        avg = lambda f: sum(f(c) for _, c in lst) / k
+        text = lst[0][1]["text"][:60]
+        out.append(f"| {card} | {mode} | {text} | {k} | {len(gids)} | {avg(lambda c: c['our_turn']):.1f} "
+                   f"| {100 * sum(c['on_our_turn'] for _, c in lst) / k:.0f}% "
+                   f"| {avg(lambda c: c['snap'][1]):.1f} | {avg(lambda c: c['snap'][2]):.1f} "
+                   f"| {avg(lambda c: c['snap'][6]):.1f} | {avg(lambda c: c['snap'][8]):.1f} "
+                   f"| {100 * sum(c['score'] < -SWING for _, c in lst) / k:.0f}% "
+                   f"| {pct(sum(score(games[gi]) for gi in gids), len(gids))} |")
+    # life buckets for the gain-life modes: were we low when we gained life?
+    gains = [(gi, c) for gi, c in rows if c["mode"] == "GainLife"]
+    if gains:
+        out += ["", "Gain-life modes by our life at that moment:", "",
+                "| Our life | Times | Their power (avg) |", "|---|---:|---:|"]
+        for lo, hi, label in ((0, 5, "5 or less"), (6, 10, "6-10"), (11, 15, "11-15"), (16, 99, "16 or more")):
+            b = [c for _, c in gains if lo <= c["snap"][1] <= hi]
+            if b:
+                out.append(f"| {label} | {len(b)} | {sum(c['snap'][8] for c in b) / len(b):.1f} |")
+    return out + [""]
+
+
 def sacrifice_report(games: list[dict]) -> list[str]:
     """Section: sacrifices and drains (needs Forge patch 23).
 
@@ -1481,6 +1539,7 @@ def report(games: list[dict], ours: str, opponent: str,
     out += creature_size_report(games)
     out += arrival_report(games)
     out += sacrifice_report(games)
+    out += charm_report(games)
 
     # --- Running out of gas ------------------------------------------------
     out += ["", "## Spells cast per turn (running out of gas?)", "",

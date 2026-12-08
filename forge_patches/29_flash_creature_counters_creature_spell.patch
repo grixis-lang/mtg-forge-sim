@@ -1,0 +1,51 @@
+diff --git a/forge-ai/src/main/java/forge/ai/ability/PermanentCreatureAi.java b/forge-ai/src/main/java/forge/ai/ability/PermanentCreatureAi.java
+index 3985d86..0658908 100644
+--- a/forge-ai/src/main/java/forge/ai/ability/PermanentCreatureAi.java
++++ b/forge-ai/src/main/java/forge/ai/ability/PermanentCreatureAi.java
+@@ -174,6 +174,14 @@ public class PermanentCreatureAi extends PermanentAi {
+         } else if (valuableBlocker && isOppDeclareAttackers && MyRandom.percentTrue(chanceToAddBlocker)) {
+             // Might serve as a valuable blocker in a combat where we are behind on untapped blockers
+             return true;
++        } else if (hasETBTrigger && etbCountersCreatureSpell(card)) {
++            // mtg-forge-sim patch 29: its enter ability can counter a creature spell (Choose one: ... counter target
++            // creature spell). Cast it in response to an opponent's creature spell; otherwise keep it, and use it for
++            // its other modes at the end of the opponent's turn (or our own, if we can't cast on their turn).
++            if (canRespondToStack && topIsOpponentCreatureSpell(game, ai)) {
++                return true;
++            }
++            return canCastAtOppTurn ? isEOTBeforeMyTurn : isOwnEOT;
+         } else if (hasETBTrigger && MyRandom.percentTrue(chanceToCastForETB)) {
+             // Instant speed is good when a card has an ETB trigger, but prolly don't cast in own turn before Main 1 not
+             // to mana lock the AI or lose the chance to consider other options. Try to utilize it as a response to stack
+@@ -190,6 +198,31 @@ public class PermanentCreatureAi extends PermanentAi {
+         }
+     }
+ 
++    /**
++     * mtg-forge-sim patch 29: true if the card has a mode or effect that counters a creature spell
++     * (a "DB$ Counter" SVar whose targets include creature spells), as on a flash creature whose
++     * enter ability is "Choose one: ... counter target creature spell".
++     */
++    private static boolean etbCountersCreatureSpell(final Card card) {
++        for (final String svar : card.getSVars().values()) {
++            if (svar != null && svar.contains("DB$ Counter") && svar.contains("ValidTgts$")
++                    && svar.replaceAll(".*ValidTgts\\$\\s*([^|]*).*", "$1").contains("Creature")) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /** mtg-forge-sim patch 29: true if the top of the stack is a creature spell cast by an opponent. */
++    private static boolean topIsOpponentCreatureSpell(final Game game, final Player ai) {
++        if (game.getStack().isEmpty()) {
++            return false;
++        }
++        final SpellAbility top = game.getStack().peekAbility();
++        return top != null && top.isSpell() && top.getHostCard() != null && top.getHostCard().isCreature()
++                && top.getActivatingPlayer() != null && top.getActivatingPlayer().isOpponentOf(ai);
++    }
++
+     @Override
+     protected AiAbilityDecision checkApiLogic(Player ai, SpellAbility sa) {
+         AiAbilityDecision decision = super.checkApiLogic(ai, sa);

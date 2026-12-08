@@ -1,0 +1,97 @@
+diff --git a/forge-game/src/main/java/forge/game/CharmLog.java b/forge-game/src/main/java/forge/game/CharmLog.java
+new file mode 100644
+index 0000000..15d3cfe
+--- /dev/null
++++ b/forge-game/src/main/java/forge/game/CharmLog.java
+@@ -0,0 +1,78 @@
++package forge.game;
++
++import forge.game.event.GameEventAddLog;
++import forge.game.player.Player;
++import forge.game.spellability.AbilitySub;
++import forge.game.spellability.SpellAbility;
++
++import java.util.List;
++
++/**
++ * mtg-forge-sim: logs which mode a player chose for a modal spell or ability ("Choose one —").
++ * <p>
++ * Why: the game log shows "X cast Some Charm" and maybe a target, but not which mode was picked.
++ * A "gain 5 life" mode has no target, so the report could not tell it apart from a "draw two" mode.
++ * With this line our report can count each mode and show the board at the moment it was chosen.
++ * <p>
++ * LOG ONLY: nothing in this class changes how a game is played. It only reads the chosen modes.
++ * <p>
++ * WHEN: right after the modes are chosen while casting the spell or putting the triggered ability
++ * on the stack (CharmEffect.makeChoices). One line per chosen mode.
++ * <p>
++ * Example line, as it appears in the game log:
++ * <pre>
++ * Turn: Charm turn=7 trigger=no | card=Some Charm | mode=GainLife | text=You gain 5 life. | player=Ai(1)-our_deck
++ * </pre>
++ * Read by mtg-forge-sim's scripts/analyze_logs.py ("Modal cards" section).
++ */
++public final class CharmLog {
++
++    /** Longest mode text we write; the rest is cut off to keep log lines short. */
++    private static final int MAX_TEXT = 90;
++
++    /** Utility class: only static methods, never created. */
++    private CharmLog() {
++    }
++
++    /**
++     * Logs one line for each chosen mode.
++     *
++     * @param sa     the modal spell or ability (the "Charm")
++     * @param chosen the modes that were chosen (can be null or empty: then nothing is logged)
++     */
++    public static void logChoice(final SpellAbility sa, final List<AbilitySub> chosen) {
++        // 1. Nothing to log without a spell, a card or chosen modes (never crash a game over a log line)
++        if (sa == null || sa.getHostCard() == null || chosen == null || chosen.isEmpty()) {
++            return;
++        }
++        final Game game = sa.getHostCard().getGame();
++        if (game == null) {
++            return;
++        }
++        final Player p = sa.getActivatingPlayer();
++        for (final AbilitySub mode : chosen) {
++            // 2. Build the line: numbers first, then the fields that can contain spaces
++            final StringBuilder sb = new StringBuilder("Charm");
++            sb.append(" turn=").append(game.getPhaseHandler().getTurn());
++            sb.append(" trigger=").append(sa.isTrigger() ? "yes" : "no");
++            sb.append(" | card=").append(sa.getHostCard().getName());
++            sb.append(" | mode=").append(mode.getApi() == null ? "unknown" : mode.getApi().name());
++            sb.append(" | text=").append(shortText(mode.getParam("SpellDescription")));
++            sb.append(" | player=").append(p == null ? "unknown" : p.getName());
++            // 3. Add it to the game log (TURN: shown with the "Turn: " prefix, like our other info lines)
++            game.fireEvent(new GameEventAddLog(GameLogEntryType.TURN, sb.toString()));
++        }
++    }
++
++    /** The mode's rules text without reminder text in parentheses or "|" signs, cut to MAX_TEXT characters. */
++    private static String shortText(final String text) {
++        if (text == null) {
++            return "";
++        }
++        String t = text.replaceAll("\\s*\\([^)]*\\)", "").replace("|", "/").trim();
++        if (t.length() > MAX_TEXT) {
++            t = t.substring(0, MAX_TEXT);
++        }
++        return t;
++    }
++}
+diff --git a/forge-game/src/main/java/forge/game/ability/effects/CharmEffect.java b/forge-game/src/main/java/forge/game/ability/effects/CharmEffect.java
+index a014ee5..fa51a53 100644
+--- a/forge-game/src/main/java/forge/game/ability/effects/CharmEffect.java
++++ b/forge-game/src/main/java/forge/game/ability/effects/CharmEffect.java
+@@ -286,6 +286,8 @@ public class CharmEffect extends SpellAbilityEffect {
+ 
+         List<AbilitySub> chosen = chooser.getController().chooseModeForAbility(sa, choices, min, num, canRepeat);
+         chainAbilities(sa, chosen);
++        // mtg-forge-sim patch 27: log which mode(s) were chosen (log only)
++        forge.game.CharmLog.logChoice(sa, chosen);
+ 
+         if (chosen != null && !chosen.isEmpty()) {
+             faceDilemma(chooser, false);
