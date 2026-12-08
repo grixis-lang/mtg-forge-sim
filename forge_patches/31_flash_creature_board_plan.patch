@@ -1,0 +1,226 @@
+diff --git a/forge-ai/src/main/java/forge/ai/FlashPlan.java b/forge-ai/src/main/java/forge/ai/FlashPlan.java
+new file mode 100644
+index 0000000..b3415d3
+--- /dev/null
++++ b/forge-ai/src/main/java/forge/ai/FlashPlan.java
+@@ -0,0 +1,205 @@
++package forge.ai;
++
++import forge.game.Game;
++import forge.game.GameEntity;
++import forge.game.card.Card;
++import forge.game.combat.Combat;
++import forge.game.combat.CombatUtil;
++import forge.game.keyword.Keyword;
++import forge.game.phase.PhaseHandler;
++import forge.game.phase.PhaseType;
++import forge.game.player.Player;
++import forge.game.spellability.SpellAbility;
++import forge.game.zone.ZoneType;
++
++/**
++ * mtg-forge-sim patch 31: a board-aware plan for a flash creature with a "Choose one" enter ability.
++ * <p>
++ * Only cards that carry the AI hint {@code SVar:AIFlashPlan} use it (the value is not read). Every other flash
++ * creature keeps Forge's own timing (and patch 29). The plan answers one question: "cast it now?"
++ * <ol>
++ * <li><b>Counter:</b> an opponent's creature spell is on top of the stack and the enter ability can counter it.</li>
++ * <li><b>Block:</b> in the opponent's declare-attackers step, flash it in when the attack would hurt (it would take
++ * us to 10 life or less, our life is in danger, or it attacks one of our planeswalkers), or when it makes a clean
++ * block (it kills an attacker and survives).</li>
++ * <li>At the end of the opponent's turn (just before ours), flash it in when:
++ * <ul>
++ * <li><b>Enchantment:</b> an opponent controls an enchantment its enter ability can destroy, or</li>
++ * <li><b>Attack:</b> no opponent creature can block it well (none kills it, survives it, or has deathtouch), so it
++ * can attack on our turn, or</li>
++ * <li><b>Life:</b> our life is 10 or less (its enter ability can gain life).</li>
++ * </ul></li>
++ * <li>Otherwise hold it (never on our own turn: it waits for the opponent's creature spell).</li>
++ * </ol>
++ * Which mode the enter ability then picks is the charm AI's job (patch 30's AIModePriority hint on the same card).
++ */
++public final class FlashPlan {
++
++    /** The card hint that switches the plan on. */
++    public static final String HINT = "AIFlashPlan";
++
++    /** Utility class: only static methods, never created. */
++    private FlashPlan() {
++    }
++
++    /** True when the card carries the plan hint. */
++    public static boolean hasPlan(final Card card) {
++        return card != null && card.hasSVar(HINT);
++    }
++
++    /**
++     * The plan's answer: cast this flash creature now?
++     *
++     * @param canCastAtOppTurn false when something on the battlefield stops us casting spells on the opponent's turn
++     */
++    public static boolean castNow(final Card card, final Player ai, final boolean canCastAtOppTurn) {
++        final Game game = ai.getGame();
++        final PhaseHandler ph = game.getPhaseHandler();
++
++        // 0. We can't cast on their turn at all: Forge's fallback, our own end step
++        if (!canCastAtOppTurn) {
++            return ph.is(PhaseType.END_OF_TURN, ai);
++        }
++
++        // 1. Counter: their creature spell is on top of the stack
++        if (countersCreatureSpells(card) && topIsOpponentCreatureSpell(game, ai)) {
++            return true;
++        }
++
++        // Everything else happens on the opponent's turn only
++        if (!ph.getPlayerTurn().isOpponentOf(ai)) {
++            return false;
++        }
++
++        // 2. Block: their attack would hurt, or a clean block is there
++        final Combat combat = game.getCombat();
++        if (ph.is(PhaseType.COMBAT_DECLARE_ATTACKERS) && combat != null && worthBlocking(card, ai, combat)) {
++            return true;
++        }
++
++        // 3. At the end of their turn: an enchantment to destroy, a free attack next turn, or low life
++        if (ph.is(PhaseType.END_OF_TURN) && ph.isPlayerNextTurn(ai)) {
++            return opponentHasEnchantmentToDestroy(card, ai)
++                    || noGoodBlockers(card, ai)
++                    || ai.getLife() <= CharmPlan.LOW_LIFE;
++        }
++
++        // 4. Otherwise hold it
++        return false;
++    }
++
++    /**
++     * True if the card has an effect that counters creature spells (a "DB$ Counter" SVar whose targets include
++     * creature spells). Same test as patch 29.
++     */
++    public static boolean countersCreatureSpells(final Card card) {
++        for (final String svar : card.getSVars().values()) {
++            if (svar != null && svar.contains("DB$ Counter") && svar.contains("ValidTgts$")
++                    && svar.replaceAll(".*ValidTgts\\$\\s*([^|]*).*", "$1").contains("Creature")) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /** True if the top of the stack is a creature spell cast by an opponent. */
++    public static boolean topIsOpponentCreatureSpell(final Game game, final Player ai) {
++        if (game.getStack().isEmpty()) {
++            return false;
++        }
++        final SpellAbility top = game.getStack().peekAbility();
++        return top != null && top.isSpell() && top.getHostCard() != null && top.getHostCard().isCreature()
++                && top.getActivatingPlayer() != null && top.getActivatingPlayer().isOpponentOf(ai);
++    }
++
++    /**
++     * 2. Block. Looks at the attackers coming at us or our planeswalkers that this card could block once it's on the
++     * battlefield. Worth it when the attack would hurt (10 life or less afterwards, life in danger, or a planeswalker
++     * attacked), or when it would kill an attacker and survive.
++     */
++    static boolean worthBlocking(final Card card, final Player ai, final Combat combat) {
++        final boolean hurts = ComputerUtilCombat.lifeInDanger(ai, combat)
++                || ComputerUtilCombat.lifeThatWouldRemain(ai, combat) <= CharmPlan.LOW_LIFE;
++        for (final Card attacker : combat.getAttackers()) {
++            final GameEntity defender = combat.getDefenderByAttacker(attacker);
++            final boolean atUs = ai.equals(defender);
++            final boolean atOurWalker = defender instanceof Card && ((Card) defender).isPlaneswalker()
++                    && ai.equals(((Card) defender).getController());
++            if ((!atUs && !atOurWalker) || !couldBlock(card, attacker, combat, ai)) {
++                continue;
++            }
++            if (atOurWalker || hurts) {
++                return true;
++            }
++            // a clean block: our creature kills the attacker and survives the fight
++            final boolean kills = card.getNetPower() >= attacker.getNetToughness()
++                    && !attacker.hasKeyword(Keyword.INDESTRUCTIBLE);
++            final boolean survives = attacker.getNetCombatDamage() < card.getNetToughness()
++                    && !attacker.hasKeyword(Keyword.DEATHTOUCH);
++            if (kills && survives) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * Could this card (still in hand) block the attacker alone? Checks flying/reach, "can't be blocked" and attackers
++     * that need two or more blockers (menace). Forge's block AI makes the real choice once the creature is out.
++     */
++    static boolean couldBlock(final Card card, final Card attacker, final Combat combat, final Player ai) {
++        if (attacker.hasKeyword(Keyword.FLYING) && !card.hasKeyword(Keyword.FLYING) && !card.hasKeyword(Keyword.REACH)) {
++            return false;
++        }
++        return CombatUtil.canBeBlocked(attacker, combat, ai)
++                && CombatUtil.getMinNumBlockersForAttacker(attacker, ai) <= 1;
++    }
++
++    /**
++     * 3a. Enchantment: an opponent controls an enchantment and the card has a "DB$ Destroy" effect that targets
++     * enchantments.
++     */
++    static boolean opponentHasEnchantmentToDestroy(final Card card, final Player ai) {
++        boolean destroysEnchantments = false;
++        for (final String svar : card.getSVars().values()) {
++            if (svar != null && svar.contains("DB$ Destroy") && svar.contains("ValidTgts$")
++                    && svar.replaceAll(".*ValidTgts\\$\\s*([^|]*).*", "$1").contains("Enchantment")) {
++                destroysEnchantments = true;
++                break;
++            }
++        }
++        if (!destroysEnchantments) {
++            return false;
++        }
++        for (final Player opp : ai.getOpponents()) {
++            for (final Card c : opp.getCardsIn(ZoneType.Battlefield)) {
++                if (c.isEnchantment()) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++
++    /**
++     * 3b. Attack: no opponent creature can block this card well on our next turn. "Well" = it would kill our creature
++     * (power at least our toughness, or deathtouch) or survive it (toughness above our power).
++     */
++    static boolean noGoodBlockers(final Card card, final Player ai) {
++        for (final Player opp : ai.getOpponents()) {
++            for (final Card c : opp.getCreaturesInPlay()) {
++                if (!CombatUtil.canBlock(c, true)) {
++                    continue; // can't block at all
++                }
++                if (card.hasKeyword(Keyword.FLYING) && !c.hasKeyword(Keyword.FLYING) && !c.hasKeyword(Keyword.REACH)) {
++                    continue; // can't block a flier
++                }
++                if (c.getNetPower() >= card.getNetToughness() || c.hasKeyword(Keyword.DEATHTOUCH)
++                        || c.getNetToughness() > card.getNetPower()) {
++                    return false;
++                }
++            }
++        }
++        return true;
++    }
++}
+diff --git a/forge-ai/src/main/java/forge/ai/ability/PermanentCreatureAi.java b/forge-ai/src/main/java/forge/ai/ability/PermanentCreatureAi.java
+index 0658908..d10eb80 100644
+--- a/forge-ai/src/main/java/forge/ai/ability/PermanentCreatureAi.java
++++ b/forge-ai/src/main/java/forge/ai/ability/PermanentCreatureAi.java
+@@ -165,6 +165,10 @@ public class PermanentCreatureAi extends PermanentAi {
+         } else if (isCommander && isMyMain1OrLater) {
+             // Don't hold out specifically if this card is a commander, since otherwise it leads to stupid AI choices
+             return true;
++        } else if (forge.ai.FlashPlan.hasPlan(card)) {
++            // mtg-forge-sim patch 31: a card with the AIFlashPlan hint follows the board plan (counter a creature
++            // spell, block when the attack hurts, at their end step: enchantment, free attack, low life; else hold)
++            return forge.ai.FlashPlan.castNow(card, ai, canCastAtOppTurn);
+         } else if (wantToCastInMain1) {
+             // Would rather cast it in Main 1 or as soon as possible anyway, so go for it
+             return isMyMain1OrLater;

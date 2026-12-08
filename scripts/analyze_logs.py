@@ -1014,6 +1014,24 @@ def charm_report(games: list[dict]) -> list[str]:
                    f"| {avg(lambda c: c['snap'][6]):.1f} | {avg(lambda c: c['snap'][8]):.1f} "
                    f"| {100 * sum(c['score'] < -SWING for _, c in lst) / k:.0f}% "
                    f"| {pct(sum(score(games[gi]) for gi in gids), len(gids))} |")
+    # when was each card's mode chosen? (game step + whose turn; needs Forge patch 30's step= field)
+    # For a flash creature this is when it entered: COMBAT_DECLARE_ATTACKERS on their turn = flashed in to block,
+    # END_OF_TURN on their turn = at the end of their turn, a stack response = whatever step they cast in.
+    steps: dict[tuple[str, str], list] = {}
+    for gi, c in rows:
+        if c["step"]:
+            who = "our turn" if c["on_our_turn"] else "their turn"
+            steps.setdefault((c["card"], f"{c['step']} ({who})"), []).append((gi, c))
+    if steps:
+        out += ["", "When it was chosen (game step and whose turn):", "",
+                "| Card | Step | Times | Modes | Win % |", "|---|---|---:|---|---:|"]
+        for (card, step), lst in sorted(steps.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
+            gids = sorted({gi for gi, _ in lst})
+            modes = Counter(c["mode"] for _, c in lst)
+            mtxt = ", ".join(f"{m} {k}" for m, k in modes.most_common())
+            out.append(f"| {card} | {step} | {len(lst)} | {mtxt} "
+                       f"| {pct(sum(score(games[gi]) for gi in gids), len(gids))} |")
+
     # life buckets for the gain-life modes: were we low when we gained life?
     gains = [(gi, c) for gi, c in rows if c["mode"] == "GainLife"]
     if gains:
