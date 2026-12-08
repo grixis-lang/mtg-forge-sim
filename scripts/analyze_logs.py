@@ -1062,11 +1062,13 @@ def sacrifice_report(games: list[dict]) -> list[str]:
             out.append(f"| {card} | {row['times']} | {row['times'] / n:.2f} | {len(row['games'])} | "
                        f"{'yes' if row['token'] else 'no'} |")
         causes = Counter((s["cause"], whose(s["cause_side"])) for _, s in our_cre)
-        on_our_turn = Counter(s["cause"] for gi, s in our_cre if games[gi]["turn_side"].get(s["turn"]) == "us")
+        # keyed by card AND whose card, so a card both sides played (one side stole it) gets its own count per row
+        on_our_turn = Counter((s["cause"], whose(s["cause_side"])) for gi, s in our_cre
+                              if games[gi]["turn_side"].get(s["turn"]) == "us")
         out += ["", "### What made us sacrifice", "", "| Card | Whose card | Times | Per game | On our turn |",
                 "|---|---|---:|---:|---:|"]
         for (cause, side_), k in causes.most_common(10):
-            out.append(f"| {cause} | {side_} | {k} | {k / n:.2f} | {pct(on_our_turn[cause], k)} |")
+            out.append(f"| {cause} | {side_} | {k} | {k / n:.2f} | {pct(on_our_turn[(cause, side_)], k)} |")
         out.append("")
 
     # --- 2. Their sacrifices (short) -------------------------------------------------------------------
